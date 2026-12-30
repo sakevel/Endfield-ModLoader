@@ -349,7 +349,11 @@ namespace ZmlSetup {
 
                 Util.NoLinks(ModsRoot);
                 Directory.CreateDirectory(ModsRoot);
-                var stagingDir = Path.Combine(ModsRoot, ".staging-" + Guid.NewGuid().ToString("N"));
+                // Both the CLI and the panel discover every mods/*/mod.ini.
+                // Neither an incoming archive nor a rollback copy belongs there.
+                var transaction = Guid.NewGuid().ToString("N");
+                var stagingDir = Util.Under(State.Root, @"ZML\.mod-staging-" + transaction);
+                if (Directory.Exists(stagingDir)) throw new IOException("临时安装目录已存在");
                 Directory.CreateDirectory(stagingDir);
                 try {
                     using (var ms = new MemoryStream(zipBytes))
@@ -377,12 +381,9 @@ namespace ZmlSetup {
                     string modSource = stagingDir;
                     if (!File.Exists(Path.Combine(stagingDir, "mod.ini"))) {
                         var subdirs = Directory.GetDirectories(stagingDir);
-                        var found = subdirs.FirstOrDefault(d => File.Exists(Path.Combine(d, "mod.ini")));
-                        if (found != null) {
-                            modSource = found;
-                        } else {
-                            throw new IOException("模组包缺少 mod.ini");
-                        }
+                        var candidates = subdirs.Where(d => File.Exists(Path.Combine(d, "mod.ini"))).ToArray();
+                        if (candidates.Length != 1) throw new IOException("模组包必须只包含一个模组");
+                        modSource = candidates[0];
                     }
 
                     var iniPath = Path.Combine(modSource, "mod.ini");
@@ -399,34 +400,48 @@ namespace ZmlSetup {
                         throw new IOException("模组 ID 不匹配");
                     }
 
-                    var targetDir = Util.Under(ModsRoot, id);
-                    var backupDir = Path.Combine(ModsRoot, ".backup-" + id + "-" + Guid.NewGuid().ToString("N"));
-                    if (Directory.Exists(targetDir)) {
+                    var previous = Scan().Where(r => r.id == id).ToArray();
+                    if (previous.Length > 1 || previous.Any(r => !String.IsNullOrEmpty(r.error)))
+                        throw new IOException("原模组重复或损坏，请先检查模组目录");
+                    var old = previous.SingleOrDefault();
+                    var targetDir = Util.Under(ModsRoot, old == null ? id : old.folder);
+                    var backupDir = Util.Under(State.Root, @"ZML\.mod-backups\" + id + "-" + transaction);
+                    if (old == null && Directory.Exists(targetDir))
+                        throw new IOException("目标目录已被占用，未覆盖：" + id);
+                    if (old != null) {
+                        // Preserve the user's toggle, not the package author's default.
+                        var text = File.ReadAllText(iniPath, Util.Utf8);
+                        var revised = Regex.Replace(text, @"(?m)^([ \t]*enabled[ \t]*=[ \t]*)(true|false)([ \t]*\r?)$",
+                            m => m.Groups[1].Value + (old.enabled ? "true" : "false") + m.Groups[3].Value);
+                        if (text != revised) Util.Atomic(iniPath, Util.Utf8.GetBytes(revised));
+                        Directory.CreateDirectory(Path.GetDirectoryName(backupDir));
+                        if (Util.HashFile(old.Manifest) != Util.Hash(old.Original))
+                            throw new IOException("原模组状态已变化，请刷新后重试");
                         Directory.Move(targetDir, backupDir);
                     }
 
+                    bool placed = false;
                     try {
-                        if (modSource == stagingDir) {
-                            Directory.Move(stagingDir, targetDir);
-                        } else {
-                            Directory.Move(modSource, targetDir);
-                            SafeDelete(stagingDir);
-                        }
+                        Directory.Move(modSource, targetDir);
+                        placed = true;
                         var rows = Scan();
-                        var installed = rows.FirstOrDefault(r => r.id == id);
+                        var installed = rows.SingleOrDefault(r => r.id == id);
                         if (installed == null) throw new IOException("模组未被识别");
                         if (!string.IsNullOrEmpty(installed.error)) throw new IOException("模组校验错误：" + installed.error);
-                        if (Directory.Exists(backupDir)) SafeDelete(backupDir);
+                        if (old != null && installed.enabled != old.enabled)
+                            throw new IOException("无法保留模组启用状态");
+                        // As in install-mod.ps1, retain the previous folder outside
+                        // discovery. It may contain user files absent from the ZIP.
+                        return Listing();
                     } catch {
-                        if (Directory.Exists(targetDir)) SafeDelete(targetDir);
-                        if (Directory.Exists(backupDir)) Directory.Move(backupDir, targetDir);
+                        // Never remove a directory put there by a concurrent writer.
+                        if (placed) Directory.Move(targetDir, modSource);
+                        if (old != null) Directory.Move(backupDir, targetDir);
                         throw;
                     }
                 } finally {
                     SafeDelete(stagingDir);
                 }
-
-                return Listing();
             }
         }
         public object Delete(string id) {

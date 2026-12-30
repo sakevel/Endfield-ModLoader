@@ -52,6 +52,52 @@ namespace ZmlSetup {
             } finally { ServicePointManager.SecurityProtocol=original; }
         }
         static void Fails(Action action,string name) {try{action();}catch(Exception){Check(true,name);return;}throw new Exception("FAIL did not reject "+name);}
+        static void UpdateMod(InstallState state, Catalog catalog, string zip) {
+            var dir=Util.Under(state.Root,@"ZML\mods\remote-mod");
+            var backup=Util.Under(state.Root,@"ZML\.mod-backups");
+            var manual=Path.Combine(dir,"local.txt");
+            File.WriteAllText(manual,"player data");
+            Action<string,bool,bool,bool> install=(version,nested,enabled,broken)=> {
+                var prefix=nested?"folder/":"";
+                using(var file=File.Create(zip))
+                using(var archive=new ZipArchive(file,ZipArchiveMode.Create)) {
+                    using(var writer=new StreamWriter(archive.CreateEntry(prefix+"mod.ini").Open()))
+                        writer.Write("[mod]\r\nid=remote-mod\r\nversion="+version+"\r\nlibrary=Remote.dll\r\n; keep this\r\nenabled="+(enabled?"true":"false")+"\r\napi=1\r\n");
+                    if(!broken)using(var writer=new StreamWriter(archive.CreateEntry(prefix+"Remote.dll").Open()))writer.Write(version);
+                }
+                var body=Util.Json(new {id="remote-mod",asset_url=zip,sha256=Util.HashFile(zip)});
+                Request(state,"/install-remote",state.Token,null,"POST",body);
+            };
+            Func<ModRow> current=()=>catalog.Scan().Single(row=>row.id=="remote-mod");
+            var initial=Util.HashFile(current().Manifest);
+            install("1.0.1",true,false,false);
+            var saved=Directory.GetDirectories(backup,"remote-mod-*").Single();
+            Check(current().error==null && current().enabled && current().version=="1.0.1" &&
+                  File.ReadAllText(Path.Combine(dir,"Remote.dll"))=="1.0.1",
+                  "wrapped upgrade keeps the previous enabled switch; only one live mod");
+            Check(Util.HashFile(Path.Combine(saved,"mod.ini"))==initial && File.ReadAllText(Path.Combine(saved,"local.txt"))=="player data",
+                  "original contents preserved outside mods discovery");
+            catalog.Toggle("remote-mod",false,Revision(catalog),true,false);
+            install("1.0.2",false,true,false);
+            var updated=current();
+            Check(!updated.enabled && updated.version=="1.0.2" && File.ReadAllText(updated.Manifest).Contains("; keep this\r\nenabled=false\r\n"),
+                  "flat upgrade preserves disabled preference and manifest formatting");
+            var before=Util.HashFile(updated.Manifest);
+            Fails(()=>install("1.0.3",true,true,true),"reject invalid replacement after directory swap");
+            Check(Util.HashFile(current().Manifest)==before && File.ReadAllText(Path.Combine(dir,"Remote.dll"))=="1.0.2" &&
+                  Directory.GetDirectories(backup,"remote-mod-*").Length==2 &&
+                  !Directory.GetDirectories(Util.Under(state.Root,"ZML"),".mod-staging-*").Any(),
+                  "failed update rolls back exact manifest and payload; no temporary mod left");
+            var duplicate=Path.Combine(catalog.ModsRoot,"another-copy");
+            Directory.CreateDirectory(duplicate);
+            try {
+                File.Copy(updated.Manifest,Path.Combine(duplicate,"mod.ini"));
+                File.Copy(Path.Combine(dir,"Remote.dll"),Path.Combine(duplicate,"Remote.dll"));
+                Fails(()=>install("1.0.4",false,true,false),"real duplicate id is still rejected");
+                Check(Util.HashFile(updated.Manifest)==before && Util.HashFile(Path.Combine(duplicate,"mod.ini"))==before,
+                      "genuine duplicate copies are not overwritten");
+            } finally {File.Delete(Path.Combine(duplicate,"mod.ini"));File.Delete(Path.Combine(duplicate,"Remote.dll"));Directory.Delete(duplicate);}
+        }
         static string Fixture(string fixture) {
             // Keep archived backup paths within .NET Framework's legacy path
             // limit even when a clean release is built in a nested checkout.
@@ -424,6 +470,7 @@ namespace ZmlSetup {
                     var installRes=Request(s1,"/install-remote",s1.Token,null,"POST",installBody);
                     Check(installRes.Contains("remote-mod"),"remote mod installation succeeds");
                     Check(File.Exists(Path.Combine(root1,"ZML","mods","remote-mod","mod.ini")),"remote mod installed to mods folder");
+                    UpdateMod(s1,catalog,remoteZip);
                     var deleteRes=Request(s1,"/delete",s1.Token,null,"POST",Util.Json(new {id="remote-mod"}));
                     Check(!deleteRes.Contains("\"remote-mod\""),"remote mod deletion succeeds");
                     Check(!Directory.Exists(Path.Combine(root1,"ZML","mods","remote-mod")),"deleted mod directory removed");

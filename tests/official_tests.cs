@@ -98,6 +98,7 @@ namespace ZmlSetup {
                     InstallEngine.Install(sample,oldGame,old,false,validate:false);
                     var previous=Util.State(sample);
                     bool pinned=Environment.GetEnvironmentVariable("ZML_TEST_PREVIOUS_WITH_BRIDGE")=="1";
+                    var prior=Environment.GetEnvironmentVariable("ZML_TEST_PREVIOUS_VERSION");
                     if(!pinned) {
                         var oldIni=previous.Files.Single(f=>f.Path==@"ZML\loader.ini");
                         var oldBytes=System.Text.Encoding.Unicode.GetBytes("\uFEFF[loader]\r\ngame="+oldGame+"\r\n");
@@ -120,7 +121,7 @@ namespace ZmlSetup {
                         nextState.Files.All(f=>f.After==Util.HashFile(Util.Under(sample,f.Path))) &&
                         nextState.Files.Single(f=>f.Path==@"ZML\ZMLModLoader.exe").After==Util.Hash(files["ZMLModLoader.exe"]) &&
                         File.ReadAllBytes(marker).SequenceEqual(new byte[]{0,1,2}),
-                        (pinned?"v0.6.0 with bridge":"legacy v0.5.0")+" to v"+ReleaseVersion.Current+": all receipt hashes verified and mod data intact");
+                        (pinned?"v"+(prior??"0.6.0")+" with bridge":"legacy v0.5.0")+" to v"+ReleaseVersion.Current+": all receipt hashes verified and mod data intact");
                     var newState=Util.HashFile(Util.StatePath(sample));
                     InstallEngine.Install(sample,oldGame,files,false,updateComponents:true);
                     Check(newState==Util.HashFile(Util.StatePath(sample)) &&

@@ -1,10 +1,12 @@
 """Owned Chromium file-origin fixture against the real local bridge; not Qt game UI proof."""
 import argparse
 import atexit
+import hashlib
 import json
 import queue
 import subprocess
 import threading
+import zipfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -207,6 +209,31 @@ with sync_playwright() as p:
     page.locator('[data-filter="disabled"]').click(); assert page.locator('.zml-mod').count() == 2
     assert page.locator('[data-filter="disabled"]').inner_text() == '禁用 (2)'
     page.locator('[data-filter="all"]').click()
+    if args.start:
+        # Only the test host serves this local index. Exercise the real update
+        # button, bridge and ZIP handler while the original mod is disabled.
+        assert root.parent == args.fixture.parent and root.parent.name.startswith('fixtures-')
+        sample = root / 'ZML/mods/sample'
+        ini = (sample / 'mod.ini').read_bytes()
+        assert b'version=1.2.3' in ini and b'enabled=false' in ini
+        archive = args.fixture.parent / 'sample-update.zip'
+        with zipfile.ZipFile(archive, 'w') as bundle:
+            bundle.writestr('sample/mod.ini', ini.replace(b'1.2.3', b'1.2.4').replace(b'enabled=false', b'enabled=true'))
+            bundle.write(sample / 'Test.dll', 'sample/Test.dll')
+        local_index = args.fixture.parent / 'local-index.json'
+        local_index.write_text(json.dumps({'mods': [{
+            'id': 'sample', 'name': '测试 sample', 'version': '1.2.4',
+            'asset_url': str(archive), 'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+        }]}), encoding='utf-8')
+        page.get_by_role('button', name='获取模组', exact=True).click()
+        page.get_by_role('button', name='更新', exact=True).click()
+        page.locator('.zml-badge-installed').wait_for(timeout=10000)
+        assert (sample / 'mod.ini').read_bytes() == ini.replace(b'1.2.3', b'1.2.4')
+        assert len(list((root / 'ZML/.mod-backups').glob('sample-*/mod.ini'))) == 1
+        page.get_by_role('button', name='已安装模组', exact=True).click()
+        assert not page.get_by_role('checkbox', name='启用 测试 sample').is_checked()
+        assert page.locator('.zml-mod').count() == 2
+        passed.append('real catalog Update button: single installed row, new version, disabled switch and backup preserved')
     page.get_by_role('checkbox', name='启用 测试 sample').check()
     page.wait_for_function("[...document.querySelectorAll('.zml-switch input')].every(x=>x.checked && !x.disabled)")
     assert len(dialogs) == 2 and 'core' in dialogs[-1]
