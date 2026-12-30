@@ -246,6 +246,44 @@ std::string ModServices::module(std::string_view path) {
     try {
         if (path.size() > 4096) throw std::runtime_error("Request too large");
         if (path == "ZML/Registry") return "return {ok=true,mods=" + registry(records_) + "}";
+        if (isolation_token_ && GetTickCount64() >= isolation_deadline_) {
+            isolation_token_ = 0; isolation_keep_.clear();
+        }
+        if (path.starts_with("ZML/Isolation/")) {
+            auto parts = split(path, '/');
+            const bool paired = parts.size() == 5 && parts[2] == "BeginWith";
+            if (!paired && parts.size() != 4) throw std::runtime_error("Invalid isolation request");
+            if (parts[2] == "Begin" || paired) {
+                if (isolation_token_) throw std::runtime_error("Another automation session is active");
+                auto owner = std::find_if(records_.begin(), records_.end(), [&](auto& r){return r.info.id == parts[3];});
+                if (owner == records_.end() || !owner->active->load() || !owner->info.runtime_toggle)
+                    throw std::runtime_error("Isolation owner is unavailable");
+                std::vector<std::string> keep{owner->info.id};
+                if (paired) {
+                    // A cooperator must already be active. Never enable it, edit the
+                    // user's manifest, or widen the exception if its identity is stale.
+                    auto peer = std::find_if(records_.begin(), records_.end(), [&](auto& r){ return r.info.id == parts[4]; });
+                    if (peer == records_.end() || peer == owner || !peer->active->load() || !peer->info.runtime_toggle)
+                        throw std::runtime_error("Isolation cooperator is unavailable");
+                    keep.push_back(peer->info.id);
+                }
+                for (size_t i=0;i<keep.size();++i) {
+                    auto r=std::find_if(records_.begin(), records_.end(), [&](auto& x){return x.info.id==keep[i];});
+                    if(r==records_.end() || !r->active->load()) throw std::runtime_error("Inactive isolation dependency");
+                    for(auto& dep:r->info.depends) if(std::find(keep.begin(),keep.end(),dep)==keep.end()) keep.push_back(dep);
+                }
+                for(auto& r:records_) if(r.active->load() && !r.info.runtime_toggle && std::find(keep.begin(),keep.end(),r.info.id)==keep.end())
+                    throw std::runtime_error("Cannot safely suspend legacy mod: "+r.info.id);
+                isolation_keep_=std::move(keep);
+                isolation_token_=++isolation_serial_;isolation_deadline_=GetTickCount64()+10000;
+                return "return {ok=true,token="+lua_quote(std::to_string(isolation_token_))+"}";
+            }
+            if (!isolation_token_ || parts[3] != std::to_string(isolation_token_)) throw std::runtime_error("Isolation lease expired");
+            if (parts[2] == "Heartbeat") isolation_deadline_=GetTickCount64()+10000;
+            else if (parts[2] == "End") {isolation_token_=0;isolation_keep_.clear();}
+            else throw std::runtime_error("Unknown isolation operation");
+            return "return {ok=true}";
+        }
         if (path == "ZML/Activation/Desired" || path.starts_with("ZML/Activation/Commit/")) {
             if(!mod_root_.empty() && std::filesystem::exists(mod_root_)) {
                 // Newly installed/initialization-failed DLLs are not resident.
@@ -265,9 +303,11 @@ std::string ModServices::module(std::string_view path) {
                     throw std::runtime_error("Mod package changed: game restart required");
                 if (disk.enabled != r.active->load() && !r.info.runtime_toggle)
                     throw std::runtime_error("Mod lacks runtime lifecycle: " + disk.id);
-                desired.emplace(disk.id, disk.enabled);
-                mask += disk.enabled ? '1' : '0';
-                states += "[" + lua_quote(disk.id) + "]=" + (disk.enabled ? "true" : "false") + ",";
+                bool enabled=disk.enabled && (!isolation_token_ || std::find(isolation_keep_.begin(),isolation_keep_.end(),disk.id)!=isolation_keep_.end());
+                if (enabled != r.active->load() && !r.info.runtime_toggle) throw std::runtime_error("Mod lacks runtime lifecycle: "+disk.id);
+                desired.emplace(disk.id, enabled);
+                mask += enabled ? '1' : '0';
+                states += "[" + lua_quote(disk.id) + "]=" + (enabled ? "true" : "false") + ",";
             }
             for (auto& r : records_) if (desired.at(r.info.id)) for (auto& dep : r.info.depends)
                 if (!desired.contains(dep) || !desired.at(dep)) throw std::runtime_error("Required dependency inactive: " + r.info.id + " -> " + dep);

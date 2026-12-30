@@ -26,6 +26,17 @@ int main(int argc,char** argv) {
         QApplication app(argc,argv);
         check(ZML_SetOptionsEnabled(nullptr)==ERROR_NOT_READY,"actual native Qt version accepted; missing visible launcher fails closed");
         uiThread=GetCurrentThreadId();enabled=true;
+        auto iconWindow=CreateWindowExW(0,L"STATIC",L"fixture",WS_POPUP,0,0,10,10,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        auto big=LoadIconW(nullptr,IDI_INFORMATION),small=LoadIconW(nullptr,IDI_WARNING);
+        check(iconWindow && !IsWindowVisible(iconWindow),"offscreen icon fixture initialized");
+        fillWindowIcons(iconWindow,{big,small});
+        check(reinterpret_cast<HICON>(SendMessageW(iconWindow,WM_GETICON,ICON_BIG,0))==big &&
+              reinterpret_cast<HICON>(SendMessageW(iconWindow,WM_GETICON,ICON_SMALL,0))==small,"missing taskbar and small icons supplied");
+        fillWindowIcons(iconWindow,{small,big});
+        check(reinterpret_cast<HICON>(SendMessageW(iconWindow,WM_GETICON,ICON_BIG,0))==big &&
+              reinterpret_cast<HICON>(SendMessageW(iconWindow,WM_GETICON,ICON_SMALL,0))==small &&
+              !IsWindowVisible(iconWindow),"existing icons and tray visibility unchanged");
+        DestroyWindow(iconWindow);
         TestWidget top;top.setObjectName(QStringLiteral("game_setting_dlg"));top.resize(800,400);
         auto* absolute=new TestWidget(&top);absolute->resize(600,300);
         auto* absOriginal=new OptionsButton(QStringLiteral("卸载游戏"),absolute);absOriginal->setObjectName(QStringLiteral("btnUninstallGame"));absOriginal->setGeometry(30,200,120,32);

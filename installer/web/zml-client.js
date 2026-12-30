@@ -26,7 +26,7 @@
   const panel = document.createElement('section'); panel.id = 'zml-panel'; panel.hidden = true;
   panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true');
   panel.setAttribute('aria-labelledby', 'zml-title'); panel.setAttribute('data-clickable', 'true');
-  panel.innerHTML = '<header><div class="zml-header-info"><h2 id="zml-title">' + getRandomFullName() + '</h2><span class="zml-version-tag">v0.5.0</span></div><div class="zml-header-actions"><a class="zml-update-badge" target="_blank" rel="noopener noreferrer" hidden></a><button class="zml-close" aria-label="关闭模组面板"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 4L4 12M4 4l8 8"/></svg></button></div></header>' +
+  panel.innerHTML = '<header><div class="zml-header-info"><h2 id="zml-title">' + getRandomFullName() + '</h2><span class="zml-version-tag">v@PROJECT_VERSION@</span></div><div class="zml-header-actions"><a class="zml-update-badge" target="_blank" rel="noopener noreferrer" hidden></a><button class="zml-close" aria-label="关闭模组面板"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 4L4 12M4 4l8 8"/></svg></button></div></header>' +
     '<div class="zml-tools"><input type="search" placeholder="搜索名称、标签或作者" aria-label="搜索模组"><button data-action="get-mods" aria-label="获取模组">获取模组</button><button data-action="refresh" aria-label="刷新模组">刷新</button><button data-action="folder">模组文件夹</button></div>' +
     '<nav class="zml-filters" aria-label="模组筛选"><button data-filter="all">全部</button><button data-filter="enabled">启用</button><button data-filter="disabled">禁用</button></nav>' +
     '<div class="zml-list"></div><div class="zml-status" role="status"></div>';
@@ -455,20 +455,38 @@
   }
   panel.addEventListener('click', handleExternalLink);
   panel.addEventListener('auxclick', e => { if (e.button === 1) handleExternalLink(e); });
-  async function launch() {
+  // A CLI launch is an explicit, one-shot request to load mods. It does not
+  // change the user's checkbox, DX11 selection, login state or click preference.
+  function readyButton() {
+    const current = findHost();
+    if (!current || !isEndfield() || !panel.hidden || !current.main.isConnected ||
+        !readyLabels.has(current.text.textContent.trim()) ||
+        current.main.closest('[disabled],[aria-disabled="true"],[inert],.cursor-not-allowed') ||
+        current.main.querySelector('[aria-disabled="true"],.cursor-not-allowed')) return null;
+    const box = current.main.getBoundingClientRect();
+    const style = getComputedStyle(current.main);
+    if (!box.width || !box.height || style.pointerEvents === 'none' || style.visibility !== 'visible' ||
+        Number(style.opacity) === 0) return null;
+    const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return top && current.main.contains(top) ? current.main : null;
+  }
+  async function launch(request = null) {
     if (busy) return; setBusy(true); say('');
     let ticket = null;
     try {
+      const button = readyButton();
+      if (!button) throw new Error('请先确认终末地「开始游戏」可用。');
       const health = await api('/health');
       if (!health.nativeLaunch) throw new Error('桥接程序需要升级。请退出启动器，运行新版安装器的“安装 / 修复”；模组和配置会保留。');
-      const prepared = await api('/prepare-launch', {}); ticket = prepared.ticket;
+      if (button !== readyButton()) throw new Error('启动器状态已改变，未启动。');
+      const prepared = await api('/prepare-launch', request ? { request } : {}); ticket = prepared.ticket;
       // Trigger official launch action
       mountEntry();
-      if (!host || !isEndfield() || !readyLabels.has(host.text.textContent.trim()) || host.main.classList.contains('cursor-not-allowed')) {
-        await api('/cancel-launch', { ticket }); throw new Error('启动器状态已改变，请重新确认。');
-      }
+      if (button !== readyButton()) throw new Error('启动器状态已改变，请重新确认。');
+      if (request) await api('/cli-commit', { ticket });
+      if (button !== readyButton()) throw new Error('启动器状态已改变，请重新确认。');
       forwardNativeClick = true;
-      try { host.main.click(); } finally { forwardNativeClick = false; }
+      try { button.click(); } finally { forwardNativeClick = false; }
       for (;;) {
         await new Promise(resolve => setTimeout(resolve, 700));
         const result = await api('/launch-status', { ticket });
@@ -478,15 +496,34 @@
       say('');
     } catch (error) {
       if (ticket) { try { await api('/cancel-launch', { ticket }); } catch (_) {} }
+      else if (request) { try { await api('/cli-decline', { request }); } catch (_) {} }
       say(error.message, true);
     } finally { setBusy(false); draw(); }
   }
   // Pass through non-mod launch actions
   document.addEventListener('click', e => {
-    if (forwardNativeClick || !loadMods.checked || !host || !isEndfield() || !host.main.contains(e.target)) return;
+    if (forwardNativeClick || !host || !isEndfield() || !host.main.contains(e.target)) return;
+    if (busy) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (!loadMods.checked) return;
     if (!readyLabels.has(host.text.textContent.trim()) || host.main.classList.contains('cursor-not-allowed')) return;
     e.preventDefault(); e.stopImmediatePropagation(); launch();
   }, true);
+  async function pollOfficial() {
+    try {
+      // A long-poll response wakes a tray/background page without moving the
+      // user's cursor. The bridge controls the cadence, including the second sample.
+      while (true) {
+        const button = !busy && readyButton();
+        const result = await api('/cli-poll', { ready: !!button });
+        if (/^[0-9a-f]{32}$/.test(result.request || '')) {
+          if (button && !busy && button === readyButton()) await launch(result.request);
+          else await api('/cli-decline', { request: result.request });
+        } else if (!result.poll) break;
+      }
+    } catch (_) { /* The launcher may outlive a restarting bridge. */ }
+    setTimeout(pollOfficial, 2500);
+  }
+  pollOfficial();
   panel.addEventListener('keydown', e => {
     if (e.key === 'Escape') { closePanel(); e.stopPropagation(); return; }
     if (e.key === 'Tab') {

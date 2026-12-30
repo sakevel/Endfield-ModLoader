@@ -34,6 +34,8 @@ class ModServices {
     std::string api_source_;
     std::filesystem::path mod_root_;
     mutable std::mutex mutex_;
+    uint64_t isolation_token_ = 0, isolation_serial_ = 0, isolation_deadline_ = 0;
+    std::vector<std::string> isolation_keep_;
 public:
     void set_api(std::string source);
     void set_mod_root(std::filesystem::path root);

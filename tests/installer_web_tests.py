@@ -163,6 +163,10 @@ with sync_playwright() as p:
     page.screenshot(path=str(args.fixture.parent / 'launch-capsule.png'))
     entry.click()
     page.locator('.zml-mod').first.wait_for()
+    if 'version' in info:
+        assert page.locator('#zml-panel .zml-version-tag').inner_text() == 'v' + info['version']
+        assert page.locator('#zml-panel .zml-update-badge').is_hidden()
+        passed.append('panel matches packaged version; no update advertised for the same release')
     assert page.locator('.zml-mod').count() == 2
     assert 'v1.2.3' in page.locator('.zml-mod').first.inner_text()
     assert page.locator('.zml-detail').first.is_hidden()
@@ -288,5 +292,8 @@ with sync_playwright() as p:
     assert (root/'ZML/mods/core/mod.ini').read_bytes()==manifest
     assert not errors,errors
     passed.append('preference survives document reopen without touching enabled Mods; zero page errors')
+    if 'cliRoot' in info:
+        from official_web import official_web
+        official_web(browser, source, info['cliRoot'], fixture_setup, passed)
     browser.close()
 print(json.dumps({"passed": passed, "artifacts": str(args.fixture.parent)}, ensure_ascii=True, indent=2))

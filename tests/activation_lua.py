@@ -57,3 +57,38 @@ try:
 finally:
     server.stdin.close();server.wait(timeout=5)
     if server.returncode:raise RuntimeError(server.stderr.read().decode(errors='replace'))
+
+# Exercise public Lua calls, including persistent edits made during a lease.
+server = subprocess.Popen([a.services, '--isolation'], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+try:
+    lua = LuaRuntime(unpack_returned_tuples=True)
+    lua.globals().native_route = route
+    lua.execute('loadstring=load; LuaManagerInst={LoadLua=native_route}')
+    lua.execute(route(None, 'ZML/Api'))
+    lua.execute('''
+    assert(not ZML.begin_isolation(nil))
+    assert(not ZML.begin_isolation_with('consumer','consumer'))
+    assert(not ZML.begin_isolation_with('consumer','missing'))
+    local token=assert(ZML.begin_isolation_with('library','legacy'))
+    assert(ZML.sync_runtime() and not ZML.is_enabled('consumer'))
+    assert(ZML.is_enabled('library') and ZML.is_enabled('legacy'))
+    assert(not ZML.begin_isolation('library') and not ZML.end_isolation('wrong'))
+    assert(ZML.heartbeat_isolation(token))
+    assert(load(native_route(nil,'test/consumer/0'))().ok)
+    assert(ZML.end_isolation(token) and not ZML.is_enabled('consumer'))
+    assert(not ZML.heartbeat_isolation(token))
+    assert(not ZML.begin_isolation_with('library','consumer'))
+    assert(load(native_route(nil,'test/consumer/1'))().ok)
+    assert(ZML.sync_runtime() and ZML.is_enabled('consumer'))
+    token=assert(ZML.begin_isolation('consumer'))
+    assert(ZML.sync_runtime() and not ZML.is_enabled('legacy'))
+    assert(ZML.is_enabled('library') and ZML.is_enabled('consumer'))
+    assert(ZML.end_isolation(token) and ZML.is_enabled('legacy'))
+    ''')
+    print('PASS Lua isolation: peer, dependencies, stale leases and persistent toggle during isolation')
+finally:
+    server.stdin.close()
+    server.wait(timeout=5)
+    if server.returncode:
+        raise RuntimeError(server.stderr.read().decode(errors='replace'))

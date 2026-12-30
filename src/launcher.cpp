@@ -1,4 +1,5 @@
 #include "manifest.hpp"
+#include "official_launch.hpp"
 #include "win_util.hpp"
 #include <TlHelp32.h>
 #include <fstream>
@@ -89,16 +90,18 @@ int wmain(int argc, wchar_t** argv) {
         wchar_t configured[32768]{};
         GetPrivateProfileStringW(L"loader", L"game", L"", configured, 32768, (root / L"loader.ini").c_str());
         std::filesystem::path game(configured);
-        bool list = false, dry = false;
+        bool list = false, dry = false, official = false;
         std::vector<std::wstring> extra;
         for (int i = 1; i < argc; ++i) {
             std::wstring_view flag(argv[i]);
             if (flag == L"--game" && i + 1 < argc) game = argv[++i];
             else if (flag == L"--list") list = true;
+            else if (flag == L"--official") official = true;
             else if (flag == L"--dry-run") dry = true;
             else if (flag == L"--") { for (++i; i < argc; ++i) extra.emplace_back(argv[i]); break; }
             else if (flag == L"--help") {
-                std::wcout << random_full_name_w() << L" [--game Endfield.exe] [--list|--dry-run] [-- game arguments]\n"; return 0;
+                std::wcout << random_full_name_w() << L" [--official] [--game Endfield.exe] [--list|--dry-run]\n"
+                           << L"Endfield always uses the registered official launcher; no game arguments.\n"; return 0;
             } else throw std::runtime_error("Unknown/incomplete option");
         }
         auto mods = discover(root / L"mods");
@@ -110,7 +113,14 @@ int wmain(int argc, wchar_t** argv) {
         game = std::filesystem::canonical(game);
         require_x64(game); require_x64(runtime);
         for (auto& mod : mods) if (mod.enabled) require_x64(mod.library);
-        if (dry) { std::wcout << L"Validation passed.\n"; return 0; }
+        if (dry && !official) { std::wcout << L"Validation passed.\n"; return 0; }
+        if (official || !_wcsicmp(game.filename().c_str(), L"Endfield.exe") ||
+            std::filesystem::exists(root / L"launcher-state.json")) {
+            if (!extra.empty()) throw std::runtime_error("The official launcher owns game arguments.");
+            if (!dry && already_running(game)) throw std::runtime_error("ZML_OFFICIAL_BUSY: client already running.");
+            official_launch(root, game, dry);
+            return 0;
+        }
         if (already_running(game)) throw std::runtime_error("The game is already running; please close it first.");
         std::wstring command = argument(game.wstring());
         for (auto& arg : extra) command += L" " + argument(arg);

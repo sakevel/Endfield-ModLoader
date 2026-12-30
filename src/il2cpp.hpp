@@ -28,10 +28,14 @@ class Il2Cpp {
     uint32_t (*root_)(void*, bool) = nullptr;
     void (*unroot_)(uint32_t) = nullptr;
     void* (*object_class_)(void*) = nullptr;
+    void* (*unbox_)(void*) = nullptr;
     void* (*field_named_)(void*, const char*) = nullptr;
     const void* (*field_type_)(void*) = nullptr;
     uint32_t (*field_flags_)(void*) = nullptr;
     void (*field_value_)(void*, void*, void*) = nullptr;
+    void (*static_field_value_)(void*,void*) = nullptr;
+    int32_t (*value_size_)(void*,uint32_t*) = nullptr;
+    void* klass(const char* image,const char* ns,const char* name);
     std::string type(const void* value);
 public:
     void* (*attach)(void*) = nullptr;
@@ -44,6 +48,11 @@ public:
     bool is_static(ManagedMethod method) const;
     std::string string(void* value, size_t limit = 1024 * 1024);
     void* make_string(const std::string& text);
+    void* unbox(void* object) const {return object&&unbox_ ? unbox_(object) : nullptr;}
+    bool value_access_available() const{return unbox_&&static_field_value_&&value_size_;}
+    int value_size(const char* image,const char* ns,const char* name);
+    bool static_double(const char* image,const char* ns,const char* name,const char* field,double& result);
+    bool enum_value(const char* image,const char* ns,const char* name,const char* field,int& result);
     void* reference_field(void* object, const char* name, const char* expected_type);
     uint32_t protect(void* object);
     void release(uint32_t handle);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(ZML VERSION 0.5.0 LANGUAGES C CXX)
+project(ZML VERSION 0.6.1 LANGUAGES C CXX)
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Windows x64 is required")
 endif()
@@ -16,12 +16,19 @@ add_subdirectory(third_party/minhook EXCLUDE_FROM_ALL)
 add_library(zml_common STATIC src/lua_codec.cpp src/manifest.cpp src/mod_services.cpp)
 target_include_directories(zml_common PUBLIC include src)
 target_link_libraries(zml_common PUBLIC crypt32)
-add_executable(ZMLModLoader src/launcher.cpp)
-target_link_libraries(ZMLModLoader PRIVATE zml_common)
-add_library(ZMLNativeLaunch SHARED src/native_launch.cpp)
-add_library(ZMLRuntime SHARED src/runtime.cpp src/il2cpp.cpp)
+# Stamp both distributions from the same release version. The bridge embeds
+# exactly the same rendered web client that the installer writes on disk.
+configure_file(src/version.rc.in version.rc @ONLY)
+configure_file(installer/Version.cs.in ZmlVersion.cs @ONLY)
+configure_file(installer/web/zml-client.js zml-client.js @ONLY)
+set(version_resource "${CMAKE_CURRENT_BINARY_DIR}/version.rc")
+add_executable(ZMLModLoader src/launcher.cpp src/official_launch.cpp "${version_resource}")
+target_compile_definitions(ZMLModLoader PRIVATE ZML_LAUNCHER_ICON)
+target_link_libraries(ZMLModLoader PRIVATE zml_common bcrypt shell32)
+add_library(ZMLNativeLaunch SHARED src/native_launch.cpp "${version_resource}")
+add_library(ZMLRuntime SHARED src/runtime.cpp src/il2cpp.cpp src/automation.cpp "${version_resource}")
 target_compile_definitions(ZMLRuntime PRIVATE ZML_VERSION="${PROJECT_VERSION}")
-target_link_libraries(ZMLRuntime PRIVATE zml_common minhook)
+target_link_libraries(ZMLRuntime PRIVATE zml_common minhook d3d11 dxgi)
 add_custom_target(package ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/package/$<CONFIG>/lua"
   COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/lua/zml.lua" "${CMAKE_BINARY_DIR}/package/$<CONFIG>/lua/zml.lua"
@@ -34,6 +41,19 @@ add_custom_target(package ALL
   COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minhook/LICENSE.txt" "${CMAKE_BINARY_DIR}/package/$<CONFIG>/MinHook-LICENSE.txt"
   DEPENDS ZMLModLoader ZMLRuntime ZMLNativeLaunch)
 enable_testing()
+add_executable(IsolationTests tests/isolation_tests.cpp)
+target_link_libraries(IsolationTests PRIVATE zml_common)
+add_test(NAME isolation COMMAND IsolationTests)
+add_executable(AutomationStateTests tests/automation_state_tests.cpp)
+target_include_directories(AutomationStateTests PRIVATE include src)
+add_test(NAME automation_state COMMAND AutomationStateTests)
+add_executable(AutomationCaptureTests tests/automation_capture_tests.cpp src/automation.cpp src/il2cpp.cpp)
+set_target_properties(IsolationTests AutomationStateTests AutomationCaptureTests
+  PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
+target_include_directories(AutomationCaptureTests PRIVATE include src)
+target_compile_definitions(AutomationCaptureTests PRIVATE ZML_AUTOMATION_FIXTURE)
+target_link_libraries(AutomationCaptureTests PRIVATE minhook d3d11 dxgi)
+add_test(NAME automation_capture COMMAND AutomationCaptureTests)
 add_executable(DependencyTests tests/dependency_tests.cpp)
 target_link_libraries(DependencyTests PRIVATE zml_common)
 set_target_properties(DependencyTests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests/$<CONFIG>")
@@ -76,7 +96,7 @@ add_test(NAME injection_e2e COMMAND powershell -NoProfile -ExecutionPolicy Bypas
   -Launcher "$<TARGET_FILE:ZMLModLoader>" -Fixture "$<TARGET_FILE:InjectionFixture>" -Rejected "$<TARGET_FILE:RejectedRuntime>")
 set_tests_properties(injection_e2e PROPERTIES DEPENDS core TIMEOUT 70)
 add_test(NAME installer COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File
-  "${CMAKE_CURRENT_SOURCE_DIR}/tools/build-installer.ps1" -SkipFrameworkBuild)
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/build-installer.ps1" -SkipFrameworkBuild -TestOnly)
 set_tests_properties(installer PROPERTIES DEPENDS core TIMEOUT 120)
 
 add_executable(NativeLaunchFixture tests/native_launch_fixture.cpp)

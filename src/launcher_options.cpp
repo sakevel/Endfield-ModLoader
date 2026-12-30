@@ -40,6 +40,38 @@ std::atomic<bool> removing{false};
 DWORD uiThread;
 constexpr UINT optionsWake=WM_APP+0x454;
 bool scanning=false; // GUI thread reentrancy guard
+struct WindowIcons { HICON large{},small{}; };
+BOOL CALLBACK firstWindowIcon(HMODULE image,LPCWSTR,LPWSTR name,LONG_PTR data) {
+    auto& icons=*reinterpret_cast<WindowIcons*>(data);
+    icons.large=static_cast<HICON>(LoadImageW(image,name,IMAGE_ICON,GetSystemMetrics(SM_CXICON),GetSystemMetrics(SM_CYICON),LR_SHARED));
+    icons.small=static_cast<HICON>(LoadImageW(image,name,IMAGE_ICON,GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED));
+    return !icons.large && !icons.small;
+}
+WindowIcons launcherIcons() {
+    WindowIcons result;
+    // Use the local Games.exe resource at run time. No vendor icons in our package.
+    EnumResourceNamesW(GetModuleHandleW(nullptr),RT_GROUP_ICON,firstWindowIcon,reinterpret_cast<LONG_PTR>(&result));
+    return result;
+}
+void fillWindowIcons(HWND window,WindowIcons icons) {
+    if(icons.large && !SendMessageW(window,WM_GETICON,ICON_BIG,0) && !GetClassLongPtrW(window,GCLP_HICON))
+        SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icons.large));
+    if(icons.small && !SendMessageW(window,WM_GETICON,ICON_SMALL,0) && !GetClassLongPtrW(window,GCLP_HICONSM))
+        SendMessageW(window,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(icons.small));
+}
+BOOL CALLBACK mainWindowIcon(HWND window,LPARAM) {
+    // Only our own visible main Qt window, never a splash, popup, options
+    // window or a tray-hidden launcher. Do not show or activate anything.
+    if(!IsWindowVisible(window) || GetWindow(window,GW_OWNER) || GetWindowThreadProcessId(window,nullptr)!=uiThread)return TRUE;
+    wchar_t title[64]{},cls[48]{};
+    if(!GetClassNameW(window,cls,48) || wcscmp(cls,L"Qt5QWindowIcon") ||
+       !GetWindowTextW(window,title,64) || (wcscmp(title,L"鹰角启动器") && wcscmp(title,L"GRYPHLINK")))return TRUE;
+    auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);
+    if(style&WS_EX_TOOLWINDOW)SetWindowLongPtrW(window,GWL_EXSTYLE,(style&~LONG_PTR(WS_EX_TOOLWINDOW))|WS_EX_APPWINDOW);
+    static const WindowIcons icons=launcherIcons();
+    fillWindowIcons(window,icons);
+    return TRUE;
+}
 // The vendor library retains the wheel-event vtable slot although it does not
 // export QWidget::wheelEvent. Removing the header feature shifts every later
 // slot (including painting/click handling). Override the public virtual instead.
@@ -152,6 +184,7 @@ void scan() {
     if(scanning)return;
     scanning=true;
     struct ScanGuard {~ScanGuard(){scanning=false;}} guard;
+    EnumThreadWindows(uiThread,mainWindowIcon,0);
     for(auto* top:QApplication::allWidgets()) {
         if(!top || (QString::fromLatin1(top->metaObject()->className())!=QStringLiteral("CGameSettingDlg") && top->objectName()!=QStringLiteral("game_setting_dlg")))continue;
         auto originals=top->findChildren<QWidget*>(QStringLiteral("btnUninstallGame"));

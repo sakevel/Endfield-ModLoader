@@ -8,6 +8,7 @@
 #include "version_label.hpp"
 #include "zml_activation.h"
 #include "runtime_bootstrap.hpp"
+#include "automation.hpp"
 #include <MinHook.h>
 #include <chrono>
 #include <fstream>
@@ -77,6 +78,13 @@ int is_active(void* owner) {
 }
 int is_mod_active(const char* id) { return rt && id && strnlen_s(id,97)<=96 && rt->services.is_enabled(id) ? 1 : 0; }
 const ZmlActivationV1 activation_services{sizeof(ZmlActivationV1),1,is_active,is_mod_active};
+uint64_t automation_begin(void* owner) {
+    if(!rt)return 0;
+    for(auto& mod:rt->mods)if(mod.get()==owner && mod->active->load())return automation::begin();
+    return 0;
+}
+const ZmlAutomationV1 automation_services{sizeof(ZmlAutomationV1),1,automation_begin,
+    automation::end,automation::pump,automation::submit,automation::capture};
 void mod_log(void* owner, const char* message) {
     auto mod = static_cast<Mod*>(owner);
     rt->log(mod->info.id, message ? message : "");
@@ -270,6 +278,7 @@ DWORD WINAPI initialize(void*) {
            MH_CreateHook(version_start_method.entry,reinterpret_cast<void*>(&version_start),reinterpret_cast<void**>(&version_start_original))==MH_OK) {
             if(MH_EnableHook(version_start_method.entry)!=MH_OK) {MH_RemoveHook(version_start_method.entry);rt->log("runtime","Login version hook unavailable");}
         } else rt->log("runtime","Login version metadata contract unavailable");
+        if(automation::requested()) rt->log("runtime",automation::install(rt->api)?"Automation capture/input ready":"Automation contract unavailable; tasks will remain disabled");
         rt->log("runtime", "Ready: " + std::to_string(rt->transforms.size()) + " Lua transform(s)");
     } catch (const std::exception& error) {
         if (rt && !rt->log_path.empty()) rt->log("runtime", std::string("Startup failed: ") + error.what());
@@ -279,6 +288,13 @@ DWORD WINAPI initialize(void*) {
 }
 extern "C" __declspec(dllexport) const ZmlLuaServicesV1* ZML_GetLuaServicesV1() {return &lua_services;}
 extern "C" __declspec(dllexport) const ZmlActivationV1* ZML_GetActivationV1() {return &activation_services;}
+extern "C" __declspec(dllexport) const ZmlAutomationV1* ZML_GetAutomationV1() {automation::request();return &automation_services;}
+extern "C" __declspec(dllexport) int ZML_SetClientViewportV1(uint64_t token, void* window) {
+    return automation::clientViewport(token,static_cast<HWND>(window));
+}
+extern "C" __declspec(dllexport) int ZML_SetEngineViewportV1(uint64_t token, void* window, int32_t w, int32_t h) {
+    return automation::engineViewport(token,static_cast<HWND>(window),w,h);
+}
 BOOL WINAPI DllMain(HINSTANCE module, DWORD event, LPVOID) {
     if (event == DLL_PROCESS_ATTACH) {
         instance = module;

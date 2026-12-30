@@ -96,7 +96,9 @@ namespace ZmlSetup {
             }
             if(chosen==null) throw new IOException(unreadable?"无法确认原生启动器路径（权限不足或进程已退出），请通过根目录 Launcher.exe 以管理员权限重新打开。":"未找到登记版本的原生启动器，请从根目录 Launcher.exe 打开，不要直接打开版本目录 Games.exe。");return chosen;
         }
-        public object Prepare() {lock(gate) {
+        public sealed class Preparation { public bool ok=true; public string ticket; }
+        public sealed class Result { public bool ok=true; public string state; }
+        public Preparation Prepare() {lock(gate) {
             if(pending) {
                 try {using(var previous=Process.GetProcessById(pid)) {var old=Export(previous,Dll,"ZML_NativeLaunchStatus",null);pending=old==1 || old==3;}}
                 catch(ArgumentException) {pending=false;}
@@ -126,17 +128,17 @@ namespace ZmlSetup {
                 Array.Copy(game,0,request,8,game.Length);Array.Copy(dll,0,request,8+65536,dll.Length);
                 uint code=Export(process,Dll,"ZML_ArmNativeLaunch",request);
                 if(code!=0) throw new IOException("原生启动适配器不可用 (Win32 "+code+")");
-                pid=process.Id;ticket=Guid.NewGuid().ToString("N");pending=true;return new {ok=true,ticket};
+                pid=process.Id;ticket=Guid.NewGuid().ToString("N");pending=true;return new Preparation {ticket=ticket};
             }
         }}
-        public object Status(string id,bool cancel=false) {lock(gate) {
+        public Result Status(string id,bool cancel=false) {lock(gate) {
             if(ticket==null || id!=ticket) throw new IOException("启动请求无效");
             using(var process=Process.GetProcessById(pid)) {
                 uint code=Export(process,Dll,cancel?"ZML_CancelNativeLaunch":"ZML_NativeLaunchStatus",null);
                 if(code!=1 && code!=3) pending=false;
                 if(code>=1000) throw new IOException("原生创建客户端或模组接入失败 (Win32 "+(code-1000)+")；原启动器负责显示启动失败。");
                 if(code==4) throw new IOException("原生启动超时，未观察到指定客户端创建；没有模拟启动成功。");
-                return new {ok=true,state=code==2?"loaded":code==3?"injecting":code==1?"armed":"cancelled"};
+                return new Result {state=code==2?"loaded":code==3?"injecting":code==1?"armed":"cancelled"};
             }
         }}
     }

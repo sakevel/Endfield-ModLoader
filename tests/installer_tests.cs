@@ -10,7 +10,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 namespace ZmlSetup {
-    public static class InstallerTests {
+    public static partial class InstallerTests {
         static string area;
         static int passed;
         static System.Diagnostics.Process NativeFixture(string root,string game,string marker) {
@@ -32,6 +32,11 @@ namespace ZmlSetup {
         }
         static string WriteResult(string root,object value) {var file=Path.Combine(root,"own-result.json");Util.WriteJson(file,value);return file;}
         static void Check(bool ok,string name) { if(!ok)throw new Exception("FAIL "+name); Console.WriteLine("PASS "+name);passed++; }
+        static BridgeServer OfflineServer(InstallState state,bool cli=false) {
+            var index=Path.Combine(area,"local-index.json");var latest=Path.Combine(area,"local-release.json");
+            Util.WriteJson(index,new {mods=new object[0]});Util.WriteJson(latest,new {tag_name="v"+ReleaseVersion.Current});
+            return new BridgeServer(state,cli,index,latest);
+        }
         static void NetworkProtocolTests() {
             var original=ServicePointManager.SecurityProtocol;
             try {
@@ -48,7 +53,11 @@ namespace ZmlSetup {
         }
         static void Fails(Action action,string name) {try{action();}catch(Exception){Check(true,name);return;}throw new Exception("FAIL did not reject "+name);}
         static string Fixture(string fixture) {
-            var root=Path.Combine(area,"launcher-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
+            // Keep archived backup paths within .NET Framework's legacy path
+            // limit even when a clean release is built in a nested checkout.
+            var root=Path.Combine(area,"launcher-"+Guid.NewGuid().ToString("N").Substring(0,12));
+            if(Directory.Exists(root))throw new IOException("Fixture directory already exists");
+            Directory.CreateDirectory(root);
             File.Copy(fixture,Path.Combine(root,"Launcher.exe"));
             Util.Atomic(Path.Combine(root,"1.6.0","res","web","index.html"),Util.Utf8.GetBytes("<!doctype html><html><head><meta charset=\"utf-8\"></head><body><div id=\"root\">fixture</div><script src=\"qrc:///web/js/qwebchannel.js\"></script></body></html>"));
             var game=InstallEngine.SuggestedGame(root);Directory.CreateDirectory(Path.GetDirectoryName(game));File.Copy(fixture,game);
@@ -308,10 +317,12 @@ namespace ZmlSetup {
         }
         [STAThread] public static int Main(string[] args) {
             try {
-                area=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fixtures-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(area);
+                area=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fixtures-"+Guid.NewGuid().ToString("N").Substring(0,16));
+                if(Directory.Exists(area))throw new IOException("Fixture root already exists");
+                Directory.CreateDirectory(area);
                 bool serve=args.Length==3 && args[0]=="--serve", ui=args.Length==3 && args[0]=="--setup-ui"; var zip=args[serve||ui?1:0];var fixture=args[serve||ui?2:1];
                 Dictionary<string,byte[]> payload;using(var stream=File.OpenRead(zip))payload=InstallEngine.Payload(stream);
-                if(!serve){NetworkProtocolTests();UiTests(payload,fixture);ProcessTests(payload,fixture);if(!ui)PortTests(payload,fixture);}
+                if(!serve){NetworkProtocolTests();UiTests(payload,fixture);ProcessTests(payload,fixture);if(!ui){PortTests(payload,fixture);UpdateTests(payload,fixture);}}
                 if(ui) {Console.WriteLine("RESULT "+passed+" UI checks; artifacts "+area);return 0;}
                 if(serve) {
                     var root=Fixture(fixture);InstallEngine.Install(root,InstallEngine.SuggestedGame(root),payload,false);
@@ -320,11 +331,16 @@ namespace ZmlSetup {
                     var state=Util.State(root);
                     var own=Path.Combine(root,"games","ZmlInstallerFixture.exe");File.Copy(fixture,own);state.Game=own;
                     // Reuse the real wrapper's server and installed JS; no launcher/game accounts involved.
-                    Util.WriteJson(Path.Combine(area,"web-fixture.json"),new {root,port=state.Port,token=state.Token,url=new Uri(Path.Combine(root,"1.6.0","res","web","index.html")).AbsoluteUri,pid=System.Diagnostics.Process.GetCurrentProcess().Id});
-                    using(var server=new BridgeServer(state)) { Console.WriteLine("FIXTURE "+Path.Combine(area,"web-fixture.json"));Console.Out.Flush();Thread.Sleep(600000); }
+                    var cliRoot=CliFixture(payload,fixture);
+                    Util.WriteJson(Path.Combine(area,"web-fixture.json"),new {root,cliRoot,version=ReleaseVersion.Current,port=state.Port,token=state.Token,url=new Uri(Path.Combine(root,"1.6.0","res","web","index.html")).AbsoluteUri,pid=System.Diagnostics.Process.GetCurrentProcess().Id});
+                    using(var server=OfflineServer(state)) { Console.WriteLine("FIXTURE "+Path.Combine(area,"web-fixture.json"));Console.Out.Flush();Thread.Sleep(600000); }
                     return 0;
                 }
                 Check(!payload.Keys.Any(k=>k.StartsWith("mods\\",StringComparison.OrdinalIgnoreCase)),"installer payload never carries any Mods");
+                var client=payload[@"web\zml-client.js"];
+                Check(client.SequenceEqual(BridgeProgram.WebAssets()[@"web\zml-client.js"]) &&
+                    Util.Utf8.GetString(client).Contains("class=\"zml-version-tag\">v"+ReleaseVersion.Current+"</span>"),
+                    "setup, embedded bridge client and visible panel use the same release version");
                 var forbidden=new Dictionary<string,byte[]>(payload,StringComparer.OrdinalIgnoreCase);forbidden["mods\\sample\\mod.ini"]=new byte[]{1};
                 var forbiddenRoot=Fixture(fixture);Fails(()=>InstallEngine.Install(forbiddenRoot,InstallEngine.SuggestedGame(forbiddenRoot),forbidden,true),"legacy bundled payload rejected even with includeMods requested");
                 Check(!File.Exists(Util.StatePath(forbiddenRoot)),"rejected bundle does not create installation state");
@@ -376,10 +392,12 @@ namespace ZmlSetup {
                 Fails(()=>catalog.OpenUrl("file:///c:/windows/notepad.exe"),"catalog rejects file protocol");
                 Fails(()=>catalog.OpenUrl("not-a-url"),"catalog rejects non-url");
                 Fails(()=>catalog.OpenUrl(""),"catalog rejects empty url");
-                using(var server=new BridgeServer(s1)) {
+                using(var server=OfflineServer(s1)) {
                     Check(Request(s1,"/mods",s1.Token).Contains("测试 core"),"loopback catalog response");
                     Check(Request(s1,"/index",s1.Token).Contains("mods"),"mod index response");
-                    Check(Request(s1,"/check-update",s1.Token).Contains("current"),"update check response");
+                    var status=Request(s1,"/check-update",s1.Token);
+                    Check(status.Contains("\"current\":\""+ReleaseVersion.Current+"\"") &&
+                          status.Contains("\"has_update\":false"),"same published version does not trigger an update");
                     Catalog.GlobalUrlOpener = u => { openedUrl = u; };
                     try {
                         var openBody = Util.Json(new { url = "https://github.com/sakevel/test" });
@@ -482,6 +500,8 @@ namespace ZmlSetup {
                 var bridgeBefore=Util.HashFile(Path.Combine(repair,"Launcher.exe"));
                 InstallEngine.Install(repair,InstallEngine.SuggestedGame(repair),uiPayload,false);
                 Check(File.ReadAllText(Path.Combine(repair,"1.6.0","res","web","zml-client.css")).Contains("updated UI") && Util.HashFile(Path.Combine(repair,"Launcher.exe"))==bridgeBefore,"repair updates CSS and retains existing bridge/framework");
+                InstallEngine.RefreshOfficial(Util.State(repair),BridgeProgram.WebAssets());
+                Check(File.ReadAllText(Path.Combine(repair,"1.6.0","res","web","zml-client.css")).Contains("updated UI"),"automatic web repair preserves intentionally refreshed ZML assets");
                 var beforeUiOnly=Util.State(repair).Files.Where(f=>!f.Path.EndsWith(".css") && !f.Path.EndsWith(".js")).ToDictionary(f=>f.Path,f=>Util.HashFile(Util.Under(repair,f.Path)));
                 InstallEngine.UpdateUi(repair,payload);
                 Check(beforeUiOnly.All(f=>Util.HashFile(Util.Under(repair,f.Key))==f.Value) && Util.HashFile(Path.Combine(repair,"1.6.0","res","web","zml-client.css"))==Util.Hash(payload["web\\zml-client.css"]),"UI-only update preserves original page, bridge and framework");
@@ -498,7 +518,7 @@ namespace ZmlSetup {
                 Check(!File.Exists(Util.Under(repair,"ZML\\ZMLNativeLaunch.dll")),"failed legacy upgrade removes newly-added adapter");
                 InstallEngine.UpgradeLauncher(repair,upgrade);
                 Check(Util.State(repair).Files.Any(f=>f.Path=="ZML\\ZMLNativeLaunch.dll") && Util.HashFile(Util.Under(repair,"ZML\\ZMLNativeLaunch.dll"))==Util.Hash(payload["ZMLNativeLaunch.dll"]),"legacy upgrade installs and registers own adapter");
-                Check(Util.HashFile(Path.Combine(repair,"Launcher.exe"))==Util.Hash(upgrade["ZMLLauncherBridge.exe"]) && upgradeBefore.Where(f=>f.Key!="Launcher.exe" && !f.Key.EndsWith("zml-client.css")).All(f=>Util.HashFile(Util.Under(repair,f.Key))==f.Value),"explicit bridge/UI upgrade preserves native launcher/framework/token/Mods");
+                Check(Util.HashFile(Path.Combine(repair,"Launcher.exe"))==Util.Hash(upgrade["ZMLLauncherBridge.exe"]) && upgradeBefore.Where(f=>f.Key!="Launcher.exe" && f.Key!=@"ZML\loader.ini" && !f.Key.EndsWith("zml-client.css")).All(f=>Util.HashFile(Util.Under(repair,f.Key))==f.Value),"explicit bridge/UI upgrade preserves native launcher/framework/token/Mods");
                 var newHtml="<html><body><div id=\"root\">official update</div><script src=\"qrc:///web/js/qwebchannel.js\"></script></body></html>";
                 Util.Atomic(Path.Combine(repair,"1.6.0","res","web","index.html"),Util.Utf8.GetBytes(newHtml));
                 InstallEngine.Install(repair,InstallEngine.SuggestedGame(repair),payload,false);InstallEngine.Uninstall(repair);

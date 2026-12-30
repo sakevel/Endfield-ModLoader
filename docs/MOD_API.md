@@ -156,3 +156,17 @@ return {
 ## 运行时启停
 
 ZML 0.5.0 支持可选的 `runtime_toggle=true` 契约，提供原生活动查询接口与 Lua 生命周期事件。模组需实现停用时的状态清理与启用时的恢复逻辑。详见 [运行时启停契约](RUNTIME_TOGGLE.md)。
+
+## 可选后台控制接口（0.6.1 起）
+
+接口定义见 [zml_automation.h](https://github.com/sakevel/Endfield-ModLoader/blob/main/include/zml_automation.h)。在插件 `start` 阶段通过 `ZMLRuntime.dll!ZML_GetAutomationV1` 请求此能力，运行库在插件初始化结束后按需启用。原有插件 ABI 1 不变；旧发行版没有该导出，调用者必须判空和验证 `size/abi`。
+
+- `begin(owner)`、`pump(token)`、`end(token)` 只在游戏 Lua/Unity 主线程调用；begin 验证调用模组已激活，单会话排他。
+- 工作线程使用 `capture(token, sink, writer, timeout)` 与 `submit(token, input, timeout)`；timeout 为 1–3000 ms，旧会话、非法输入、队列已满、超时未获得新帧均返回失败。画面缓冲区仅在回调内有效。多个读者可等待同一帧，单个读者超时不会取消其他读者的请求。
+- 截图读取游戏 DX11 Present 后台帧，BGR 三通道、左上角坐标。仅普通 RGBA/BGRA、最高 4096×2160；不支持 DX12、HDR 或多重采样。
+- 键位是 UnityEngine.KeyCode，**不是 Win32 VK**；由加载器读取 Beyond 枚举映射（包括 EscapeOnly/EscapeWithRightMouse），不假定两套枚举数值一致。输入通过 Unity InputSystem QueueEvent 和 Beyond KeyboardHandler；不会调用系统 SendInput/SetCursorPos 或采集桌面。
+- 主线程每帧 pump，至多消费一个边沿防止 down/up 折叠。输入超时取消当前批次，end 清键盘/鼠标状态；没有视口尺寸时拒绝绝对指针坐标。`ZML_POINTER_RELATIVE` 只传递相对位移，不改变虚拟指针的绝对位置。
+- 自行从引擎读图的模组可在 begin 后、首次提交输入或请求 Present 前初始化一次视口。普通窗口用独立导出 `ZML_SetClientViewportV1(token, hwnd)`，使用本进程顶层窗口的真实客户区。最小化导致客户区为零时，可选导出 `ZML_SetEngineViewportV1(token, hwnd, width, height)` 仅接受本进程已最小化的 UnityWndClass 主窗口。尺寸必须与 Unity Screen 的实时值完全一致；仅 Screen 退化时改用 Camera.main 的 pixelWidth / pixelHeight。旧版需判空。此操作不产生截图，也不会恢复窗口或替换系统输入。调用方仍须验证新帧及尺寸变化。
+- 按 metadata 导出及签名探测，不使用固定对象偏移。未请求此接口的客户端不安装后台控制 hooks；探测失败关闭能力，不回退到系统输入。
+
+后台渲染、失焦输入及业务任务效果必须实际游戏验证；GPU fixture 和 ABI 编译通过不等价游戏内有效。

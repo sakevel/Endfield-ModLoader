@@ -109,6 +109,30 @@ function api.attach_runtime()
         if not ok then api.activation_error=tostring(err) end
     end)
 end
+-- Temporary, watchdog-protected isolation; never changes users' mod.ini files.
+function api.begin_isolation(id)
+    if type(id)~='string' or not find(id) then return nil,'Isolation owner is unavailable' end
+    local r=call('ZML/Isolation/Begin/'..id)
+    if not r.ok then return nil,r.error end
+    return r.token
+end
+-- Explicit opt-in only. Older loaders do not advertise this method.
+function api.begin_isolation_with(id,peer)
+    if type(id)~='string' or type(peer)~='string' or id==peer or not find(id) or not find(peer) then
+        return nil,'Isolation cooperator is unavailable'
+    end
+    local r=call('ZML/Isolation/BeginWith/'..id..'/'..peer)
+    if not r.ok then return nil,r.error end
+    return r.token
+end
+function api.heartbeat_isolation(token)
+    local r=call('ZML/Isolation/Heartbeat/'..tostring(token));return r.ok,r.error
+end
+function api.end_isolation(token)
+    local r=call('ZML/Isolation/End/'..tostring(token))
+    if r.ok then return api.sync_runtime() end
+    return r.ok,r.error
+end
 function api.icon_data(id)
     if not find(id) then return nil, "Mod is not loaded" end
     local response = call("ZML/Icon/" .. id)

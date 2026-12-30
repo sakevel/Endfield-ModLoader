@@ -24,6 +24,7 @@ namespace ZmlSetup {
         public int ExitCode {get;private set;}
         public UninstallProgressForm(string root,string receipt) {
             this.root=root;this.receipt=receipt;ExitCode=1;
+            Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Text="卸载 "+Util.RandomFullName();ClientSize=new Size(520,224);StartPosition=FormStartPosition.CenterScreen;
             FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;ControlBox=false;
             BackColor=Color.FromArgb(36,39,43);ForeColor=Color.White;Font=new Font("Microsoft YaHei UI",10);

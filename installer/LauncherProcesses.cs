@@ -33,8 +33,8 @@ namespace ZmlSetup {
             }
             return paths;
         }
-        internal static LauncherProcesses Capture(string root) {
-            root=SetupDiscovery.ValidLauncher(root);
+        internal static LauncherProcesses Capture(string root,bool uninstall=false) {
+            root=uninstall?SetupDiscovery.InstalledRoot(root):SetupDiscovery.ValidLauncher(root);
             if(root==null)throw new IOException("请选择有效的鹰角启动器目录。");
             var allowed=Allowed(root);var result=new LauncherProcesses();
             int self;using(var current=Process.GetCurrentProcess())self=current.Id;

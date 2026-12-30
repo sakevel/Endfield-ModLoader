@@ -101,7 +101,8 @@ namespace ZmlSetup {
         internal SetupForm(Dictionary<string,byte[]> files,Func<string> discover,Func<bool,string,Task> run,Action<string,bool> showNotice,Func<LauncherProcesses.Target[],bool> confirm=null) {
             confirmProcesses=confirm??(targets=> {using(var dialog=new LauncherCloseForm(targets))return dialog.ShowDialog(this)==DialogResult.OK;});
             notice=showNotice??((message,ok)=>MessageBox.Show(this,message,Util.RandomFullName(),MessageBoxButtons.OK,ok?MessageBoxIcon.Information:MessageBoxIcon.Error));
-            operation=run??((remove,root)=>Task.Run(()=> {if(remove)InstallEngine.CleanUninstall(root);else {var target=SetupDiscovery.GameFromLauncher(root);InstallEngine.Install(root,target,files,false);InstallEngine.UpgradeLauncher(root,files);}}));
+            operation=run??((remove,root)=>Task.Run(()=> {if(remove)InstallEngine.CleanUninstall(root);else {var target=SetupDiscovery.GameFromLauncher(root);InstallEngine.Install(root,target,files,false,updateComponents:true);}}));
+            Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Text=Util.RandomFullName()+" 安装器";Font=new Font("Microsoft YaHei UI",10);
             AutoScaleMode=AutoScaleMode.Font;ClientSize=new Size(820,480);
             StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;BackColor=SetupTheme.Paper;
@@ -162,7 +163,7 @@ namespace ZmlSetup {
                 using(var processes=await Task.Run(()=> {
                     // Validate before prompting
                     if(remove)InstallEngine.PreflightUninstall(root);else SetupDiscovery.GameFromLauncher(root);
-                    return LauncherProcesses.Capture(root);
+                    return LauncherProcesses.Capture(root,remove);
                 })) {
                     if(processes.Targets.Length>0) {
                         if(!confirmProcesses(processes.Targets)) {cancelled=true;return;}

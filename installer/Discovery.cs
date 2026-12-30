@@ -7,6 +7,16 @@ using Microsoft.Win32;
 namespace ZmlSetup {
     // Locate launcher installation path
     public static class SetupDiscovery {
+        // Uninstall must not depend on a version directory, current web
+        // layout, installed game or launcher being present after an update.
+        internal static string InstalledRoot(string value) {
+            if(String.IsNullOrWhiteSpace(value) || value.Length<3 || !Char.IsLetter(value[0]) ||
+                value[1]!=':' || (value[2]!='\\' && value[2]!='/'))return null;
+            var path=Path.GetFullPath(value).TrimEnd('\\');
+            Util.NoLinks(path);
+            if(!File.Exists(Util.StatePath(path)))return null;
+            return Util.State(path).Status=="installed"?path:null;
+        }
         public static string ValidLauncher(string value) {
             if(String.IsNullOrWhiteSpace(value)) return null;
             try {
@@ -15,7 +25,7 @@ namespace ZmlSetup {
                 if(String.Equals(Path.GetFileName(path),"Launcher.exe",StringComparison.OrdinalIgnoreCase)) path=Path.GetDirectoryName(path);
                 path=Path.GetFullPath(path).TrimEnd('\\');
                 Util.NoLinks(path);
-                if(!File.Exists(Path.Combine(path,"Launcher.exe"))) return null;
+                if(!File.Exists(Path.Combine(path,"Launcher.exe")) && InstalledRoot(path)==null) return null;
                 // Skip versioned subdirectories
                 InstallEngine.WebPages(path);
                 return path;

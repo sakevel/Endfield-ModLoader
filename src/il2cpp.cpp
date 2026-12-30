@@ -17,6 +17,10 @@ bool Il2Cpp::connect() {
     BIND(string_new_, "string_new"); BIND(invoke_, "runtime_invoke");
     BIND(root_, "gchandle_new"); BIND(unroot_, "gchandle_free");
     BIND(object_class_, "object_get_class"); BIND(field_named_, "class_get_field_from_name");
+    // Optional automation exports must not break ordinary Lua loading.
+    unbox_=reinterpret_cast<decltype(unbox_)>(GetProcAddress(image_,"il2cpp_object_unbox"));
+    static_field_value_=reinterpret_cast<decltype(static_field_value_)>(GetProcAddress(image_,"il2cpp_field_static_get_value"));
+    value_size_=reinterpret_cast<decltype(value_size_)>(GetProcAddress(image_,"il2cpp_class_value_size"));
     BIND(field_type_, "field_get_type"); BIND(field_flags_, "field_get_flags"); BIND(field_value_, "field_get_value");
     BIND(attach, "thread_attach"); BIND(detach, "thread_detach");
 #undef BIND
@@ -74,6 +78,23 @@ std::string Il2Cpp::string(void* value, size_t limit) {
     return out;
 }
 void* Il2Cpp::make_string(const std::string& text) { return string_new_(text.c_str()); }
+void* Il2Cpp::klass(const char* image,const char* ns,const char* name) {
+    size_t count=0;auto all=assemblies_(domain(),&count);if(!all||count>4096)return nullptr;
+    for(size_t i=0;i<count;++i){auto img=assembly_image_(all[i]);if(img&&!std::strcmp(image_name_(img),image))return class_named_(img,ns,name);}return nullptr;
+}
+int Il2Cpp::value_size(const char* image,const char* ns,const char* name) {if(!value_size_)return 0;auto cls=klass(image,ns,name);uint32_t align=0;return cls?value_size_(cls,&align):0;}
+bool Il2Cpp::static_double(const char* image,const char* ns,const char* name,const char* field,double& result) {
+    if(!static_field_value_)return false;
+    auto cls=klass(image,ns,name);
+    auto f=cls?field_named_(cls,field):nullptr;
+    if(!f||!(field_flags_(f)&0x10)||type(field_type_(f))!="System.Double")return false;
+    static_field_value_(f,&result);
+    return true;
+}
+bool Il2Cpp::enum_value(const char* image,const char* ns,const char* name,const char* field,int& result) {
+    if(!static_field_value_)return false;auto cls=klass(image,ns,name);if(!cls)return false;auto f=field_named_(cls,field);if(!f||(field_flags_(f)&0x50)!=0x50)return false;
+    static_field_value_(f,&result);return true;
+}
 void* Il2Cpp::reference_field(void* object, const char* name, const char* expected_type) {
     if(!object) throw std::runtime_error("Null field owner");
     auto field=field_named_(object_class_(object),name);

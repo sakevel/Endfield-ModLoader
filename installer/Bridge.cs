@@ -14,13 +14,20 @@ using System.Windows.Forms;
 namespace ZmlSetup {
     public sealed class BridgeServer : IDisposable {
         readonly InstallState state; readonly Catalog catalog; readonly NativeLaunch native;
+        readonly OfficialLaunch official;
+        readonly string indexFile,releaseFile;
         readonly TcpListener listener; readonly SemaphoreSlim slots=new SemaphoreSlim(8);
         volatile bool stopped;
-        public BridgeServer(InstallState s) {
+        public BridgeServer(InstallState s,bool cli=false) : this(s,cli,null,null) {}
+        internal BridgeServer(InstallState s,bool cli,string localIndex,string localRelease) {
+            indexFile=localIndex;releaseFile=localRelease;
             state=s; catalog=new Catalog(s); native=new NativeLaunch(s);
             listener=Bind(s);
+            official=new OfficialLaunch(s,native);
+            if(cli)official.Listen(null);
             Task.Run((Action)Accept);
         }
+        internal void EnableOfficial(Action ensureLauncher) {official.Listen(ensureLauncher);}
         static TcpListener Bind(InstallState state) {
             var selected=new TcpListener(IPAddress.Loopback,state.Port);
             selected.Server.ExclusiveAddressUse=true;
@@ -102,8 +109,8 @@ namespace ZmlSetup {
                 object result;
                 if(request[0]=="GET" && request[1]=="/health") result=new {ok=true,schema=1,nativeLaunch=true};
                 else if(request[0]=="GET" && request[1]=="/mods") result=catalog.Listing();
-                else if(request[0]=="GET" && request[1]=="/index") result=catalog.GetIndex();
-                else if(request[0]=="GET" && request[1]=="/check-update") result=catalog.CheckUpdate();
+                else if(request[0]=="GET" && request[1]=="/index") result=catalog.GetIndex(indexFile);
+                else if(request[0]=="GET" && request[1]=="/check-update") result=catalog.CheckUpdate(releaseFile);
                 else if(request[0]=="POST" && request[1]=="/install-remote") {
                     var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Util.Utf8.GetString(body));
                     if(data==null || !data.ContainsKey("id") || !(data["id"] is string)) throw new IOException("缺少模组 ID");
@@ -129,15 +136,27 @@ namespace ZmlSetup {
                     if(data==null || data.Count!=1 || !data.ContainsKey("endfield") || !(data["endfield"] is bool))throw new IOException("主题参数无效");
                     result=native.Options((bool)data["endfield"]);
                 }
+                else if(request[0]=="POST" && request[1]=="/cli-poll") {
+                    var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Util.Utf8.GetString(body));
+                    if(data==null || data.Count!=1 || !data.ContainsKey("ready") || !(data["ready"] is bool))throw new IOException("页面状态无效");
+                    result=official.Poll((bool)data["ready"]);
+                }
+                else if(request[0]=="POST" && request[1]=="/cli-decline") {
+                    var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Util.Utf8.GetString(body));
+                    if(data==null || data.Count!=1 || !data.ContainsKey("request") || !(data["request"] is string))throw new IOException("启动请求无效");
+                    result=official.Decline((string)data["request"]);
+                }
                 else if(request[0]=="POST" && request[1]=="/prepare-launch") {
                     var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Util.Utf8.GetString(body));
-                    if(data==null || data.Count!=0) throw new IOException("启动参数无效");
-                    result=native.Prepare();
+                    if(data==null || (data.Count!=0 && (data.Count!=1 || !data.ContainsKey("request") || !(data["request"] is string))))
+                        throw new IOException("启动参数无效");
+                    result=official.Prepare(data.Count==0?null:(string)data["request"]);
                 }
-                else if(request[0]=="POST" && (request[1]=="/launch-status" || request[1]=="/cancel-launch")) {
+                else if(request[0]=="POST" && (request[1]=="/launch-status" || request[1]=="/cancel-launch" || request[1]=="/cli-commit")) {
                     var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Util.Utf8.GetString(body));
                     if(data==null || data.Count!=1 || !data.ContainsKey("ticket") || !(data["ticket"] is string)) throw new IOException("启动请求无效");
-                    result=native.Status((string)data["ticket"],request[1]=="/cancel-launch");
+                    var ticket=(string)data["ticket"];
+                    result=request[1]=="/cli-commit"?official.Commit(ticket):official.Status(ticket,request[1]=="/cancel-launch");
                 }
                 else if(request[0]=="POST" && request[1]=="/toggle") {
                     var data=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(Util.Utf8.GetString(body));
@@ -152,9 +171,19 @@ namespace ZmlSetup {
             var header=Encoding.ASCII.GetBytes("HTTP/1.1 "+code+" "+(code==200?"OK":"Error")+"\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "+body.Length+"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n"+(cors?"Access-Control-Allow-Origin: null\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: X-ZML-Token, Content-Type\r\nVary: Origin\r\n":"")+"\r\n");
             stream.Write(header,0,header.Length); stream.Write(body,0,body.Length);
         }
-        public void Dispose() { stopped=true; listener.Stop(); }
+        public void Dispose() { stopped=true; listener.Stop(); official.Dispose(); }
     }
     public static class BridgeProgram {
+        internal static Dictionary<string,byte[]> WebAssets() {
+            var files=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+            foreach(var name in new[]{"zml-client.js","zml-client.css"})
+                using(var stream=typeof(BridgeProgram).Assembly.GetManifestResourceStream("ZML."+name))
+                using(var data=new MemoryStream()) {
+                    if(stream==null)throw new IOException("缺少启动器集成资源，请运行安装器修复。");
+                    stream.CopyTo(data);files.Add("web\\"+name,data.ToArray());
+                }
+            return files;
+        }
         static bool LauncherAlive(string root) {
             foreach(var p in Process.GetProcesses()) using(p) {
                 if(p.ProcessName!="Games" && p.ProcessName!="Launcher.zml-original") continue;
@@ -168,17 +197,29 @@ namespace ZmlSetup {
                 var state=Util.State(root);
                 if(state.Status!="installed") throw new IOException("集成未完成，请运行安装器修复。");
                 var original=Util.Under(root,"Launcher.zml-original.exe");
-                if(Util.HashFile(original)!=state.Files.First(f=>f.Path=="Launcher.zml-original.exe").After) throw new IOException("原启动器备份校验失败。");
                 bool created;
                 using(var mutex=new Mutex(true,"Local\\ZMLLauncher-"+Util.Hash(Util.Utf8.GetBytes(root.ToLowerInvariant())).Substring(0,24),out created)) {
-                    if(!created) { StartOriginal(original,root,args); return 0; }
+                    if(!created) {
+                        CheckOriginal(state,original);StartOriginal(original,root,args);return 0;
+                    }
+                    if(!LauncherAlive(root))state=InstallEngine.RefreshOfficial(state,WebAssets());
+                    CheckOriginal(state,original);
                     try {
                         using(var server=new BridgeServer(state)) {
                             StartOriginal(original,root,args);
+                            var started=Stopwatch.StartNew();
+                            server.EnableOfficial(()=> {
+                                // During the normal bridge shutdown grace period a new CLI
+                                // can arrive after Games.exe has already gone away.
+                                if(started.ElapsedMilliseconds<5000 || LauncherAlive(root))return;
+                                CheckOriginal(state,original);
+                                StartOriginal(original,root,new string[0]);
+                                started.Restart();
+                            });
                             // Keep bridge alive for launcher process
                             Thread.Sleep(30000);
                             int absent=0;
-                            while(absent<3) { if(LauncherAlive(root)) absent=0; else absent++; Thread.Sleep(10000); }
+                            for(;;) { if(LauncherAlive(root)) absent=0; else if(++absent>=3)break; Thread.Sleep(10000); }
                         }
                     } catch(SocketException) {
                         StartOriginal(original,root,args);
@@ -188,6 +229,11 @@ namespace ZmlSetup {
                 }
                 return 0;
             } catch(Exception e) { MessageBox.Show(e.Message, Util.RandomFullName(), MessageBoxButtons.OK, MessageBoxIcon.Error); return 1; }
+        }
+        static void CheckOriginal(InstallState state,string original) {
+            var hash=Util.HashFile(original);
+            if(hash!=state.Files.Single(f=>f.Path=="Launcher.zml-original.exe").After &&
+                !Publisher.IsLauncher(original,hash))throw new IOException("无法验证官方启动器，请运行安装器修复。");
         }
         static void StartOriginal(string exe,string root,string[] args) { Process.Start(new ProcessStartInfo(exe,String.Join(" ",args.Select(Util.Quote))) {WorkingDirectory=root,UseShellExecute=false}); }
     }

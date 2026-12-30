@@ -10,7 +10,7 @@ namespace {
 void check(bool value) {if(!value)throw std::runtime_error("Activation assertion failed");}
 void write(const std::filesystem::path& file,const std::string& text) {std::ofstream(file,std::ios::binary)<<text;}
 }
-int main(int argc,char**) {try {
+int main(int argc,char** argv) {try {
     for(auto pair : {std::pair{"Common/Utils/UIUtils","_G.UIUtils = UIUtils"},
         std::pair{"UI/Panels/BattleAction/BattleActionCtrl","HL.Commit(BattleActionCtrl)"},
         std::pair{"UI/Panels/Watch/WatchCtrl","HL.Commit(WatchCtrl)"}}) {
@@ -42,7 +42,8 @@ int main(int argc,char**) {try {
             "\nenabled="+(enabled?"true":"false")+"\nruntime_toggle="+(toggle?"true":"false")+
             "\n"+(id=="consumer"?"depends=library\n":""));
     };
-    manifest("library",true);manifest("consumer",true);manifest("legacy",true,false);
+    const bool isolation = argc==2 && std::string_view(argv[1])=="--isolation";
+    manifest("library",true);manifest("consumer",true);manifest("legacy",true,isolation);
     ModServices services;
     std::ifstream input(std::filesystem::path(ZML_SOURCE_DIR)/"lua/zml.lua",std::ios::binary);
     services.set_api({std::istreambuf_iterator<char>(input),{}});
@@ -59,7 +60,7 @@ int main(int argc,char**) {try {
             if(request.starts_with("test/")) {
                 auto slash=request.find('/',5);auto id=request.substr(5,slash-5);auto value=request.substr(slash+1);
                 if((id!="library" && id!="consumer" && id!="legacy") || (value!="0" && value!="1"))throw std::runtime_error("Bad fixture command");
-                manifest(id,value=="1",id!="legacy");result="return {ok=true}";
+                manifest(id,value=="1",id!="legacy" || isolation);result="return {ok=true}";
             } else result=services.module(request);
             std::cout<<result.size()<<'\n'<<result<<std::flush;
         }
